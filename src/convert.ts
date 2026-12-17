@@ -7,7 +7,7 @@
  * -env:UserInstallation profile per call, so concurrent conversions do not
  * fight over the shared profile lock.
  */
-import { spawn } from 'child_process';
+import { ChildProcess, spawn } from 'child_process';
 import {
   copyFile,
   mkdtemp,
@@ -49,6 +49,13 @@ export interface SlideImage {
 export const DEFAULT_WIDTH = 400;
 export const DEFAULT_DPI = 72;
 export const DEFAULT_TIMEOUT_MS = 120_000;
+/**
+ * Upper bounds the HTTP service accepts (env MAX_WIDTH / MAX_DPI). A slide is
+ * rasterized in memory per page: 4096 px wide is ~38 MB of pixels for a 16:9
+ * slide, 100000 px would be gigabytes. 300 dpi is 4000 px for a 13.33" slide.
+ */
+export const MAX_WIDTH = 4096;
+export const MAX_DPI = 300;
 
 export class ConversionError extends Error {
   constructor(message: string, public readonly detail?: string) {
@@ -57,25 +64,56 @@ export class ConversionError extends Error {
   }
 }
 
+/**
+ * Kill a tool and everything it started. `soffice` is a launcher: the work
+ * happens in a child (soffice.bin) that inherits the launcher's stdout and
+ * stderr. Killing the launcher alone leaves that child running and holding
+ * the pipes, so 'close' never fires. The tool is therefore started as the
+ * leader of its own process group (`detached`) and the whole group is killed.
+ */
+function killTree(child: ChildProcess): void {
+  if (child.pid !== undefined && process.platform !== 'win32') {
+    try {
+      process.kill(-child.pid, 'SIGKILL');
+      return;
+    } catch {
+      // group already gone, or never became one: fall through to the child
+    }
+  }
+  child.kill('SIGKILL');
+}
+
 function run(
   bin: string,
   args: string[],
   timeoutMs: number
 ): Promise<{ stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
-    const child = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(bin, args, {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      // own process group, so a timeout can take the children along
+      detached: process.platform !== 'win32',
+    });
     let stdout = '';
     let stderr = '';
-    let timedOut = false;
+    let settled = false;
     const timer = setTimeout(() => {
-      timedOut = true;
-      child.kill('SIGKILL');
+      // Settle here rather than on 'close': a descendant that escaped the
+      // group (setsid) could still hold the pipes open, and the caller's
+      // conversion slot must not depend on that.
+      settled = true;
+      killTree(child);
+      child.stdout.destroy();
+      child.stderr.destroy();
+      reject(new ConversionError(`'${bin}' timed out after ${timeoutMs}ms`));
     }, timeoutMs);
 
     child.stdout.on('data', (d) => (stdout += d));
     child.stderr.on('data', (d) => (stderr += d));
     child.on('error', (err) => {
       clearTimeout(timer);
+      if (settled) return;
+      settled = true;
       reject(
         new ConversionError(
           `Failed to start '${bin}' — is it installed and on PATH?`,
@@ -85,9 +123,9 @@ function run(
     });
     child.on('close', (code) => {
       clearTimeout(timer);
-      if (timedOut) {
-        reject(new ConversionError(`'${bin}' timed out after ${timeoutMs}ms`));
-      } else if (code !== 0) {
+      if (settled) return;
+      settled = true;
+      if (code !== 0) {
         reject(
           new ConversionError(
             `'${bin}' exited with code ${code}`,

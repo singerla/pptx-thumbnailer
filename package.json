@@ -40,6 +40,7 @@
     "build": "tsc -p tsconfig.json",
     "start": "node dist/server.js",
     "dev": "tsc -p tsconfig.json && node dist/server.js",
+    "test": "tsc -p tsconfig.json && node --test test/*.test.js",
     "prepublishOnly": "npm run build"
   },
   "dependencies": {

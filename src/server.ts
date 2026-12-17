@@ -10,7 +10,7 @@
  *   GET /healthz
  *
  * Env: PORT, HOST, THUMBNAILER_CONCURRENCY, MAX_UPLOAD_MB, SOFFICE_BIN,
- *      PDFTOCAIRO_BIN, TIMEOUT_MS
+ *      PDFTOCAIRO_BIN, TIMEOUT_MS, MAX_WIDTH, MAX_DPI
  */
 import * as http from 'http';
 import { execFile } from 'child_process';
@@ -19,6 +19,8 @@ import {
   ConversionError,
   ConvertOptions,
   convertPptxToImages,
+  MAX_DPI,
+  MAX_WIDTH,
   SlideImage,
 } from './convert';
 import { Semaphore } from './queue';
@@ -81,7 +83,8 @@ class HttpError extends Error {
 
 function intParam(
   params: URLSearchParams,
-  name: string
+  name: string,
+  max?: number
 ): number | undefined {
   const raw = params.get(name);
   if (raw === null) return undefined;
@@ -89,7 +92,16 @@ function intParam(
   if (isNaN(value) || value < 0) {
     throw new HttpError(400, `Invalid ${name} '${raw}'`);
   }
+  if (max !== undefined && value > max) {
+    throw new HttpError(400, `${name} '${raw}' exceeds the maximum of ${max}`);
+  }
   return value;
+}
+
+/** A positive integer from the environment, else the fallback. */
+function envLimit(name: string, fallback: number): number {
+  const value = parseInt(process.env[name] ?? '', 10);
+  return Number.isInteger(value) && value > 0 ? value : fallback;
 }
 
 export function createServer(opts: ServerOptions = {}): http.Server {
@@ -103,6 +115,10 @@ export function createServer(opts: ServerOptions = {}): http.Server {
   const timeoutMs = process.env.TIMEOUT_MS
     ? parseInt(process.env.TIMEOUT_MS, 10)
     : undefined;
+  // The service is unauthenticated; an unbounded width or dpi is a memory
+  // bomb for whoever can reach it.
+  const maxWidth = envLimit('MAX_WIDTH', MAX_WIDTH);
+  const maxDpi = envLimit('MAX_DPI', MAX_DPI);
   const semaphore = new Semaphore(concurrency);
 
   return http.createServer(async (req, res) => {
@@ -144,8 +160,8 @@ export function createServer(opts: ServerOptions = {}): http.Server {
           throw new HttpError(400, `Invalid format '${format}'`);
         }
         const convertOpts: ConvertOptions = {
-          width: intParam(params, 'width'),
-          dpi: intParam(params, 'dpi'),
+          width: intParam(params, 'width', maxWidth),
+          dpi: intParam(params, 'dpi', maxDpi),
           slide: intParam(params, 'slide'),
           format,
           timeoutMs,

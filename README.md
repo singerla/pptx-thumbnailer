@@ -97,7 +97,9 @@ LibreOffice uses the embedded fonts.
 | `PORT` / `HOST`           | `3000` / `0.0.0.0` | Listen address                |
 | `THUMBNAILER_CONCURRENCY` | `1`          | Parallel LibreOffice conversions    |
 | `MAX_UPLOAD_MB`           | `100`        | Reject larger uploads (413)         |
-| `TIMEOUT_MS`              | `120000`     | Per-tool timeout                    |
+| `TIMEOUT_MS`              | `120000`     | Per-tool timeout (kills the tool and its children) |
+| `MAX_WIDTH`               | `4096`       | Largest accepted `width` (400 above it) |
+| `MAX_DPI`                 | `300`        | Largest accepted `dpi` (400 above it)   |
 | `SOFFICE_BIN`             | `soffice`    | LibreOffice binary                  |
 | `PDFTOCAIRO_BIN`          | `pdftocairo` | poppler binary                      |
 
