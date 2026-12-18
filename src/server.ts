@@ -39,6 +39,12 @@ export interface ServerOptions {
    * open. Unset, the service is unauthenticated, as before.
    */
   token?: string;
+  /**
+   * How many conversions may wait for a slot (default env MAX_QUEUE or 16).
+   * Each waiting request holds its upload in memory, so an unbounded queue
+   * is an unbounded heap; beyond the limit the answer is 503 + Retry-After.
+   */
+  maxQueue?: number;
 }
 
 /** Constant-time comparison; hashing first makes the lengths equal. */
@@ -77,7 +83,12 @@ function readBody(
     req.on('data', (chunk: Buffer) => {
       size += chunk.length;
       if (size > maxBytes) {
-        req.destroy();
+        // Stop reading, but leave the socket open: destroying it here cut
+        // the connection before the 413 could be written, so the client saw
+        // a reset instead of the reason. The 413 reply closes it.
+        req.pause();
+        req.removeAllListeners('data');
+        chunks.length = 0;
         reject(new HttpError(413, `Upload exceeds ${maxBytes} bytes`));
         return;
       }
@@ -133,15 +144,26 @@ export function createServer(opts: ServerOptions = {}): http.Server {
   const maxWidth = envLimit('MAX_WIDTH', MAX_WIDTH);
   const maxDpi = envLimit('MAX_DPI', MAX_DPI);
   const token = opts.token ?? process.env.THUMBNAILER_TOKEN ?? '';
+  const maxQueue = opts.maxQueue ?? envLimit('MAX_QUEUE', 16);
+  // Requests admitted and not yet answered: running, waiting or uploading.
+  let admitted = 0;
   const semaphore = new Semaphore(concurrency);
 
   return http.createServer(async (req, res) => {
     const sendJson = (status: number, payload: unknown) => {
       const body = JSON.stringify(payload);
-      res.writeHead(status, {
+      const headers: http.OutgoingHttpHeaders = {
         'Content-Type': 'application/json',
         'Content-Length': Buffer.byteLength(body),
-      });
+      };
+      if (status === 503) headers['Retry-After'] = 5;
+      if (status === 413) {
+        // The rest of the upload is not read; the connection cannot be
+        // reused. Give the reply a moment to leave before closing.
+        headers.Connection = 'close';
+        res.on('finish', () => setTimeout(() => req.destroy(), 250).unref());
+      }
+      res.writeHead(status, headers);
       res.end(body);
     };
 
@@ -191,17 +213,34 @@ export function createServer(opts: ServerOptions = {}): http.Server {
           timeoutMs,
         };
 
-        const body = await readBody(req, maxUploadBytes);
-        if (body.length === 0) {
+        // Refuse by the declared size before a byte is buffered.
+        const declared = parseInt(req.headers['content-length'] ?? '', 10);
+        if (declared > maxUploadBytes) {
+          throw new HttpError(413, `Upload exceeds ${maxUploadBytes} bytes`);
+        }
+        if (admitted >= concurrency + maxQueue) {
           throw new HttpError(
-            400,
-            'Empty body — POST the raw .pptx file as request body'
+            503,
+            `Busy: ${admitted} conversions running or waiting - retry later`
           );
         }
 
-        const slides = await semaphore.use(() =>
-          convertPptxToImages(body, convertOpts)
-        );
+        let slides: SlideImage[];
+        admitted++;
+        try {
+          const body = await readBody(req, maxUploadBytes);
+          if (body.length === 0) {
+            throw new HttpError(
+              400,
+              'Empty body — POST the raw .pptx file as request body'
+            );
+          }
+          slides = await semaphore.use(() =>
+            convertPptxToImages(body, convertOpts)
+          );
+        } finally {
+          admitted--;
+        }
 
         const accept = req.headers.accept ?? '';
         const as =

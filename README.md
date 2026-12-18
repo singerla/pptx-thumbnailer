@@ -63,7 +63,7 @@ JSON response shape:
 ```
 
 Errors: `400` bad request, `401` missing or wrong token (only when
-`THUMBNAILER_TOKEN` is set), `413` upload too large, `422` conversion failed,
+`THUMBNAILER_TOKEN` is set), `413` upload too large, `503` too many conversions waiting (`MAX_QUEUE`), `422` conversion failed,
 `503` (healthz) tools missing.
 
 ### Fonts
@@ -98,6 +98,7 @@ LibreOffice uses the embedded fonts.
 | `PORT` / `HOST`           | `3000` / `0.0.0.0` | Listen address                |
 | `THUMBNAILER_CONCURRENCY` | `1`          | Parallel LibreOffice conversions    |
 | `MAX_UPLOAD_MB`           | `100`        | Reject larger uploads (413)         |
+| `MAX_QUEUE`               | `16`         | Conversions that may wait for a slot; beyond it `503` + `Retry-After` |
 | `THUMBNAILER_TOKEN`       | *(unset)*    | When set, conversions need `Authorization: Bearer <token>` (401 otherwise); `/healthz` stays open |
 | `TIMEOUT_MS`              | `120000`     | Per-tool timeout (kills the tool and its children) |
 | `MAX_WIDTH`               | `4096`       | Largest accepted `width` (400 above it) |
