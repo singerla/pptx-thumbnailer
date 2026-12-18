@@ -15,6 +15,8 @@ export interface ThumbnailerClientOptions {
   /** Abort the request after this many ms (default 180000). */
   timeoutMs?: number;
   fetch?: typeof fetch;
+  /** Sent as `Authorization: Bearer <token>` (the service's THUMBNAILER_TOKEN). */
+  token?: string;
 }
 
 interface JsonResponse {
@@ -27,11 +29,13 @@ export class ThumbnailerClient {
   private readonly baseUrl: string;
   private readonly timeoutMs: number;
   private readonly fetchImpl: typeof fetch;
+  private readonly token?: string;
 
   constructor(baseUrl: string, opts: ThumbnailerClientOptions = {}) {
     this.baseUrl = baseUrl.replace(/\/+$/, '');
     this.timeoutMs = opts.timeoutMs ?? 180_000;
     this.fetchImpl = opts.fetch ?? fetch;
+    this.token = opts.token || undefined;
   }
 
   async health(): Promise<{
@@ -72,6 +76,7 @@ export class ThumbnailerClient {
           'Content-Type':
             'application/vnd.openxmlformats-officedocument.presentationml.presentation',
           Accept: 'application/json',
+          ...(this.token ? { Authorization: `Bearer ${this.token}` } : {}),
         },
         body: new Uint8Array(body),
         signal: AbortSignal.timeout(this.timeoutMs),

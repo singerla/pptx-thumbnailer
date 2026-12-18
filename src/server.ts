@@ -10,9 +10,10 @@
  *   GET /healthz
  *
  * Env: PORT, HOST, THUMBNAILER_CONCURRENCY, MAX_UPLOAD_MB, SOFFICE_BIN,
- *      PDFTOCAIRO_BIN, TIMEOUT_MS, MAX_WIDTH, MAX_DPI
+ *      PDFTOCAIRO_BIN, TIMEOUT_MS, MAX_WIDTH, MAX_DPI, THUMBNAILER_TOKEN
  */
 import * as http from 'http';
+import { createHash, timingSafeEqual } from 'crypto';
 import { execFile } from 'child_process';
 import { ZipFile } from 'yazl';
 import {
@@ -32,6 +33,18 @@ export interface ServerOptions {
   concurrency?: number;
   /** Reject uploads above this size (default env MAX_UPLOAD_MB or 100). */
   maxUploadMb?: number;
+  /**
+   * Shared secret (default env THUMBNAILER_TOKEN). When set, every
+   * conversion request needs `Authorization: Bearer <token>`; /healthz stays
+   * open. Unset, the service is unauthenticated, as before.
+   */
+  token?: string;
+}
+
+/** Constant-time comparison; hashing first makes the lengths equal. */
+function sameSecret(a: string, b: string): boolean {
+  const digest = (v: string) => createHash('sha256').update(v).digest();
+  return timingSafeEqual(digest(a), digest(b));
 }
 
 function binaryAvailable(bin: string, versionFlag: string): Promise<boolean> {
@@ -119,6 +132,7 @@ export function createServer(opts: ServerOptions = {}): http.Server {
   // bomb for whoever can reach it.
   const maxWidth = envLimit('MAX_WIDTH', MAX_WIDTH);
   const maxDpi = envLimit('MAX_DPI', MAX_DPI);
+  const token = opts.token ?? process.env.THUMBNAILER_TOKEN ?? '';
   const semaphore = new Semaphore(concurrency);
 
   return http.createServer(async (req, res) => {
@@ -153,6 +167,16 @@ export function createServer(opts: ServerOptions = {}): http.Server {
         req.method === 'POST' &&
         (url.pathname === '/thumbnails' || url.pathname === '/convert')
       ) {
+        if (token) {
+          // Before the body is read: an unauthorized caller must not be able
+          // to make the service buffer an upload.
+          const header = req.headers.authorization ?? '';
+          const given = /^Bearer\s+(.+)$/i.exec(header)?.[1] ?? '';
+          if (!given || !sameSecret(given, token)) {
+            throw new HttpError(401, 'Missing or invalid bearer token');
+          }
+        }
+
         const params = url.searchParams;
         const format =
           (params.get('format') as ConvertOptions['format']) ?? 'png';
