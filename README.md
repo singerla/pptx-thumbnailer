@@ -18,7 +18,7 @@ beyond a configurable concurrency limit.
 
 ```bash
 docker build -t pptx-thumbnailer .
-docker run --rm -p 3000:3000 pptx-thumbnailer
+docker run --rm --init -p 3000:3000 pptx-thumbnailer
 # or: docker compose up -d
 ```
 
@@ -103,6 +103,7 @@ LibreOffice uses the embedded fonts.
 | `TIMEOUT_MS`              | `120000`     | Per-tool timeout (kills the tool and its children) |
 | `MAX_WIDTH`               | `4096`       | Largest accepted `width` (400 above it) |
 | `MAX_DPI`                 | `300`        | Largest accepted `dpi` (400 above it)   |
+| `SHUTDOWN_GRACE_MS`       | `8000`       | On SIGTERM: how long a running conversion may finish before the process exits |
 | `SOFFICE_BIN`             | `soffice`    | LibreOffice binary                  |
 | `PDFTOCAIRO_BIN`          | `pdftocairo` | poppler binary                      |
 

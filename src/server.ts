@@ -306,7 +306,33 @@ export function startServer(opts: ServerOptions = {}): http.Server {
   server.listen(port, host, () => {
     console.log(`pptx-thumbnailer listening on http://${host}:${port}`);
   });
+  installShutdown(server);
   return server;
+}
+
+/**
+ * Stop on SIGTERM/SIGINT. As PID 1 of a container node has no default
+ * handler for either, so `docker stop` waited out its grace period and
+ * killed the process, mid-conversion or idle alike. Now the listener closes,
+ * a running conversion may finish (SHUTDOWN_GRACE_MS, default 8000 - below
+ * docker's 10 s), and the process exits. A second signal exits at once.
+ */
+function installShutdown(server: http.Server): void {
+  let stopping = false;
+  const stop = (signal: string) => {
+    if (stopping) process.exit(1);
+    stopping = true;
+    const grace = envLimit('SHUTDOWN_GRACE_MS', 8000);
+    console.log(`${signal}: closing, waiting up to ${grace} ms for running conversions`);
+    server.close(() => process.exit(0));
+    server.closeIdleConnections();
+    setTimeout(() => {
+      console.error('Shutdown grace period over, exiting');
+      process.exit(1);
+    }, grace).unref();
+  };
+  process.once('SIGTERM', () => stop('SIGTERM'));
+  process.on('SIGINT', () => stop('SIGINT'));
 }
 
 /* istanbul ignore next -- direct execution (node dist/server.js) */

@@ -11,4 +11,7 @@ services:
     # the image): mount them read-only into a directory fontconfig scans.
     # volumes:
     #   - ./fonts:/usr/local/share/fonts/custom:ro
+    # An init as PID 1 reaps what LibreOffice leaves behind (soffice.bin
+    # helpers reparented to PID 1 stayed as zombies under node).
+    init: true
     restart: unless-stopped
